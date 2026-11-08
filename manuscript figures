@@ -1,0 +1,249 @@
+## ---- settings --------------------------------------------------------------
+DIR_GDPH <- "Output"
+DIR_UKB  <- "Output_UKB"
+DIR_FIG  <- "Figures_manuscript"
+Q_MDR    <- 0.10      # metadeconfoundR threshold (same as CFG$mdr_q)
+FDR_SIG  <- 0.05      # threshold used to colour ORs and select mediation paths
+BASE_PT  <- 7         # base font size, pt
+OR_LIM   <- c(0.05, 50)   # x-axis range of the forest plot; longer CIs get an arrow
+
+## ---- packages --------------------------------------------------------------
+for (p in c("openxlsx", "ggplot2", "patchwork", "scales")) {
+  if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+}
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(patchwork)
+})
+dir.create(DIR_FIG, showWarnings = FALSE, recursive = TRUE)
+
+rd <- function(dir, file) {
+  f <- file.path(dir, file)
+  if (!file.exists(f)) stop("File not found: ", f, call. = FALSE)
+  openxlsx::read.xlsx(f, sheet = 1, check.names = FALSE)
+}
+fmt_p <- function(p) ifelse(is.na(p), "", ifelse(p < 0.001, "<0.001", sprintf("%.3f", p)))
+
+## ---- labels and variable groups ---------------------------------------------
+LAB <- c(MHR = "MHR", Monocyte = "Monocyte count", MLR = "MLR", SIRI = "SIRI",
+         AISI = "AISI", MonoScore = "Composite monocyte score",
+         Leucocyte = "Leucocyte count", Neutrophil = "Neutrophil count",
+         Lymphocyte = "Lymphocyte count", Platelet = "Platelet count",
+         NLR = "NLR", PLR = "PLR", SII = "SII",
+         Total.cholesterol = "Total cholesterol", Triglyceride = "Triglycerides",
+         HDL = "HDL-C", LDL = "LDL-C", AIP = "AIP", RC = "Remnant cholesterol",
+         PVWM = "Periventricular WMH", DWM = "Deep WMH",
+         Fazekas.Score = "Total Fazekas score", NIHSS.Score = "NIHSS score")
+GRP <- list(
+  "Monocyte-related"   = c("MHR", "Monocyte", "MLR", "SIRI", "AISI", "MonoScore"),
+  "Other cell indices" = c("Leucocyte", "Neutrophil", "Lymphocyte", "Platelet",
+                           "NLR", "PLR", "SII"),
+  "Lipids"             = c("Total.cholesterol", "Triglyceride", "HDL", "LDL", "AIP", "RC"),
+  "Imaging/clinical"   = c("PVWM", "DWM", "Fazekas.Score", "NIHSS.Score")
+)
+FEAT_ORDER <- unlist(GRP, use.names = FALSE)
+grp_of <- function(v) {
+  g <- names(GRP)[vapply(GRP, function(z) v %in% z, logical(1))]
+  if (length(g)) g[1] else NA_character_
+}
+
+theme_pub <- function() {
+  theme_bw(base_size = BASE_PT) +
+    theme(panel.grid.minor = element_blank(),
+          strip.background = element_blank(),
+          strip.text = element_text(face = "bold"),
+          legend.key.size = unit(3, "mm"),
+          plot.title = element_text(face = "bold", size = BASE_PT + 1))
+}
+
+save_fig <- function(p, name, w_mm, h_mm) {
+  base <- file.path(DIR_FIG, name)
+  ggsave(paste0(base, ".tiff"), p, width = w_mm, height = h_mm, units = "mm",
+         dpi = 600, compression = "lzw", bg = "white")
+  ggsave(paste0(base, ".png"), p, width = w_mm, height = h_mm, units = "mm",
+         dpi = 300, bg = "white")
+  pdf_dev <- if (isTRUE(unname(capabilities("cairo")))) grDevices::cairo_pdf else "pdf"
+  ggsave(paste0(base, ".pdf"), p, width = w_mm, height = h_mm, units = "mm",
+         device = pdf_dev)
+  message("Saved ", base, ".tiff/.png/.pdf")
+}
+
+## =============================================================================
+## Figure 1. Cliff's delta heat map with confounder status
+## =============================================================================
+mdr <- rbind(
+  transform(rd(DIR_GDPH, "Output4_MDR.xlsx"), Cohort = "GDPH"),
+  transform(rd(DIR_UKB,  "Output4_MDR.xlsx"), Cohort = "UKB")
+)
+mdr <- mdr[mdr$metaVariable == "Outcome", ]
+mdr$key <- paste(mdr$Cohort, mdr$Comparison, sep = "|")
+
+COLS <- data.frame(
+  key = c("GDPH|VaP vs HC", "GDPH|VaP vs CVNP", "UKB|VaP vs HC",
+          "UKB|VaP vs CVNP", "GDPH|VaP-3 vs VaP-2"),
+  lab = c("GDPH\nVaP vs HC", "GDPH\nVaP vs CVNP", "UKB\nVaP vs controls",
+          "UKB\nVaP vs CVNP", "GDPH\nVaP-3 vs VaP-2"),
+  stringsAsFactors = FALSE)
+miss_cols <- setdiff(COLS$key, unique(mdr$key))
+if (length(miss_cols)) warning("Comparisons not found in Output4_MDR: ",
+                               paste(miss_cols, collapse = ", "))
+
+f1_feats <- setdiff(FEAT_ORDER, "NIHSS.Score")
+grid1 <- expand.grid(feature = f1_feats, key = COLS$key, stringsAsFactors = FALSE)
+g1 <- merge(grid1, mdr[, c("feature", "key", "Qs", "Ds", "status")],
+            by = c("feature", "key"), all.x = TRUE)
+
+# significant (q < Q_MDR) associations get a symbol; non-significant ones none
+status_class <- function(status, q) {
+  out <- rep(NA_character_, length(status))
+  sig <- !is.na(q) & q < Q_MDR & !is.na(status) & status != "NS"
+  out[sig & grepl("^OK", status)]  <- "Deconfounded"
+  out[sig & status == "AD"]        <- "Ambiguously deconfounded"
+  out[sig & grepl("^C:", status)]  <- "Confounded"
+  out
+}
+g1$class   <- factor(status_class(g1$status, g1$Qs),
+                     levels = c("Deconfounded", "Ambiguously deconfounded", "Confounded"))
+g1$Feature <- factor(unname(LAB[g1$feature]), levels = rev(unname(LAB[f1_feats])))
+g1$Group   <- factor(vapply(g1$feature, grp_of, ""), levels = names(GRP))
+g1$Column  <- factor(COLS$lab[match(g1$key, COLS$key)], levels = COLS$lab)
+
+p1 <- ggplot(g1, aes(Column, Feature)) +
+  geom_tile(aes(fill = Ds), colour = "white", linewidth = 0.5) +
+  geom_text(data = g1[is.na(g1$Ds), ], label = "n/a", size = 2, colour = "grey45") +
+  geom_point(data = g1[!is.na(g1$class), ], aes(shape = class), size = 1.8, stroke = 0.6) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       limits = c(-0.8, 0.8), oob = scales::squish, na.value = "grey92",
+                       name = expression("Cliff's" ~ delta)) +
+  scale_shape_manual(values = c("Deconfounded" = 16, "Ambiguously deconfounded" = 1,
+                                "Confounded" = 4),
+                     drop = FALSE, na.translate = FALSE,
+                     name = paste0("Confounder status\n(q < ", Q_MDR, ")")) +
+  scale_x_discrete(position = "top") +
+  facet_grid(Group ~ ., scales = "free_y", space = "free_y", switch = "y") +
+  labs(x = NULL, y = NULL) +
+  theme_pub() +
+  theme(panel.grid = element_blank(), axis.ticks = element_blank(),
+        strip.placement = "outside", strip.text.y.left = element_text(angle = 90),
+        panel.spacing = unit(1, "mm"))
+
+save_fig(p1, "Figure1", 150, 125)
+write.csv(g1[order(g1$Column, g1$Group), c("Column", "Group", "feature", "Ds", "Qs", "status", "class")],
+          file.path(DIR_FIG, "Figure1_source_data.csv"), row.names = FALSE)
+
+## =============================================================================
+## Figure 2. Adjusted odds ratios, GDPH (primary + complete-case)
+## =============================================================================
+lg <- rd(DIR_GDPH, "Output2_Logistic.xlsx")
+
+forest_panel <- function(outcome, title) {
+  d <- lg[lg$Outcome == outcome & lg$Variable %in% FEAT_ORDER, ]
+  if (!nrow(d)) stop("No logistic rows for outcome '", outcome, "'", call. = FALSE)
+  d$Group   <- factor(vapply(d$Variable, grp_of, ""), levels = names(GRP))
+  d$Feature <- factor(unname(LAB[d$Variable]), levels = rev(unname(LAB[FEAT_ORDER])))
+  d$Sig     <- factor(ifelse(!is.na(d$P_FDR) & d$P_FDR < FDR_SIG,
+                             "FDR < 0.05", "FDR ≥ 0.05"),
+                      levels = c("FDR < 0.05", "FDR ≥ 0.05"))
+  d$lo_c  <- pmax(d$OR_lo, OR_LIM[1]); d$hi_c <- pmin(d$OR_hi, OR_LIM[2])
+  d$cc_c  <- pmin(pmax(d$OR_cc, OR_LIM[1]), OR_LIM[2])
+  up <- d[d$OR_hi > OR_LIM[2], ]; dn <- d[d$OR_lo < OR_LIM[1], ]
+  arr <- arrow(length = unit(1, "mm"), type = "closed")
+
+  pf <- ggplot(d, aes(y = Feature)) +
+    geom_vline(xintercept = 1, linetype = 2, colour = "grey50") +
+    geom_segment(aes(x = lo_c, xend = hi_c, yend = Feature, colour = Sig), linewidth = 0.4) +
+    geom_segment(data = up, aes(x = hi_c / 1.3, xend = hi_c, yend = Feature, colour = Sig),
+                 arrow = arr, linewidth = 0.4) +
+    geom_segment(data = dn, aes(x = lo_c * 1.3, xend = lo_c, yend = Feature, colour = Sig),
+                 arrow = arr, linewidth = 0.4) +
+    geom_point(aes(x = OR, colour = Sig), shape = 15, size = 1.6) +
+    geom_point(aes(x = cc_c, shape = "Complete-case estimate"), size = 1.5, colour = "grey15") +
+    scale_colour_manual(values = c("FDR < 0.05" = "#D55E00", "FDR ≥ 0.05" = "grey35"),
+                        drop = FALSE, name = "Primary estimate") +
+    scale_shape_manual(values = c("Complete-case estimate" = 5), name = NULL) +
+    scale_x_log10(limits = OR_LIM, breaks = c(0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50),
+                  labels = c("0.1", "0.2", "0.5", "1", "2", "5", "10", "20", "50")) +
+    facet_grid(Group ~ ., scales = "free_y", space = "free_y", switch = "y") +
+    labs(x = "Adjusted OR per 1 SD (log scale)", y = NULL, title = title) +
+    theme_pub() +
+    theme(strip.placement = "outside", strip.text.y.left = element_text(angle = 90),
+          panel.spacing = unit(1, "mm"), legend.position = "bottom")
+
+  # text columns: primary OR (95% CI), FDR, complete-case OR and P
+  hdr <- c("OR (95% CI)", "FDR", "CC OR", "CC P")
+  tx <- rbind(
+    data.frame(Feature = d$Feature, Group = d$Group, col = 1,
+               lab = sprintf("%.2f (%.2f–%.2f)", d$OR, d$OR_lo, d$OR_hi)),
+    data.frame(Feature = d$Feature, Group = d$Group, col = 2, lab = fmt_p(d$P_FDR)),
+    data.frame(Feature = d$Feature, Group = d$Group, col = 3, lab = sprintf("%.2f", d$OR_cc)),
+    data.frame(Feature = d$Feature, Group = d$Group, col = 4, lab = fmt_p(d$P_cc)))
+  pt <- ggplot(tx, aes(x = col, y = Feature, label = lab)) +
+    geom_text(size = BASE_PT / .pt * 0.9) +
+    scale_x_continuous(limits = c(0.4, 4.6), breaks = 1:4, labels = hdr,
+                       position = "top", expand = c(0, 0)) +
+    facet_grid(Group ~ ., scales = "free_y", space = "free_y") +
+    labs(x = NULL, y = NULL, title = " ") +
+    theme_pub() +
+    theme(panel.border = element_blank(), panel.grid = element_blank(),
+          axis.text.y = element_blank(), axis.ticks = element_blank(),
+          axis.text.x.top = element_text(face = "bold"),
+          strip.text = element_blank(), panel.spacing = unit(1, "mm"))
+  list(d = d, plot = pf + pt + plot_layout(widths = c(1.15, 1)))
+}
+
+fA <- forest_panel("VaP vs HC: markers",   "A  VaP vs healthy controls")
+fB <- forest_panel("VaP vs CVNP: markers", "B  VaP vs CVNP")
+p2 <- wrap_elements(full = fA$plot) / wrap_elements(full = fB$plot)
+save_fig(p2, "Figure2", 174, 225)
+src2 <- rbind(fA$d, fB$d)
+write.csv(src2[, c("Outcome", "Group", "Variable", "OR", "OR_lo", "OR_hi", "P_value", "P_FDR",
+                   "OR_cc", "P_cc", "N", "N_cc", "EPV", "Flag")],
+          file.path(DIR_FIG, "Figure2_source_data.csv"), row.names = FALSE)
+
+## =============================================================================
+## Figure 3. Significant mediation pathways (ACME and ADE)
+## =============================================================================
+md <- rd(DIR_GDPH, "Output3_Mediation.xlsx")
+s  <- md[!is.na(md$ACME_FDR) & md$ACME_FDR < FDR_SIG, ]
+if (!nrow(s)) stop("No mediation model with ACME FDR < ", FDR_SIG, call. = FALSE)
+s <- s[order(s$Exposure, -s$PropMed), ]
+
+unit_of <- function(x) ifelse(x == "Age", " years", ifelse(x == "BMI", " kg/m²", ""))
+med_lab <- ifelse(s$Mediator %in% names(LAB), unname(LAB[s$Mediator]), s$Mediator)
+contr   <- gsub(" -> ", " to ", s$Contrast, fixed = TRUE)
+comp    <- if (length(unique(s$Comparison)) > 1) paste0(s$Comparison, "; ") else ""
+s$Path  <- sprintf("%s (%s%s) → %s\n%s%.0f%% mediated, FDR %s",
+                   s$Exposure, contr, unit_of(s$Exposure), med_lab,
+                   comp, 100 * s$PropMed, fmt_p(s$ACME_FDR))
+long <- rbind(
+  data.frame(Path = s$Path, Effect = "Indirect effect (ACME)",
+             est = s$ACME, lo = s$ACME_lo, hi = s$ACME_hi, p = s$ACME_p),
+  data.frame(Path = s$Path, Effect = "Direct effect (ADE)",
+             est = s$ADE, lo = s$ADE_lo, hi = s$ADE_hi, p = s$ADE_p))
+long$Effect <- factor(long$Effect, levels = c("Indirect effect (ACME)", "Direct effect (ADE)"))
+long$Path   <- factor(long$Path, levels = rev(unique(s$Path)))
+
+ttl <- if (length(unique(s$Comparison)) == 1)
+  sprintf("%s, GDPH cohort (%d of %d models FDR < %.2f)", unique(s$Comparison), nrow(s),
+          nrow(md), FDR_SIG) else
+  sprintf("GDPH cohort (%d of %d models FDR < %.2f)", nrow(s), nrow(md), FDR_SIG)
+
+p3 <- ggplot(long, aes(x = est, y = Path, colour = Effect)) +
+  geom_vline(xintercept = 0, linetype = 2, colour = "grey50") +
+  geom_linerange(aes(xmin = lo, xmax = hi), linewidth = 0.5) +
+  geom_point(size = 1.8) +
+  facet_wrap(~ Effect, nrow = 1) +
+  scale_colour_manual(values = c("Indirect effect (ACME)" = "#D55E00",
+                                 "Direct effect (ADE)" = "grey30"), guide = "none") +
+  labs(x = "Change in the probability of VaP (first to third quartile of the exposure), 95% bootstrap CI",
+       y = NULL, title = ttl) +
+  theme_pub()
+
+save_fig(p3, "Figure3", 174, 30 + 14 * nrow(s))
+write.csv(s[, c("Comparison", "Exposure", "Mediator", "Contrast", "N", "ACME", "ACME_lo",
+                "ACME_hi", "ACME_p", "ACME_FDR", "ADE", "ADE_lo", "ADE_hi", "ADE_p",
+                "Total", "Total_lo", "Total_hi", "Total_p", "PropMed", "PropMed_lo", "PropMed_hi")],
+          file.path(DIR_FIG, "Figure3_source_data.csv"), row.names = FALSE)
+
+writeLines(capture.output(sessionInfo()), file.path(DIR_FIG, "sessionInfo_figures.txt"))
+message("Done. Figures are in ", normalizePath(DIR_FIG))
