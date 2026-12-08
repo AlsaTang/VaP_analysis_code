@@ -39,7 +39,7 @@ GRP <- list(
   "Other cell indices" = c("Leucocyte", "Neutrophil", "Lymphocyte", "Platelet",
                            "NLR", "PLR", "SII"),
   "Lipids"             = c("Total.cholesterol", "Triglyceride", "HDL", "LDL", "AIP", "RC"),
-  "Imaging/clinical"   = c("PVWM", "DWM", "Fazekas.Score", "NIHSS.Score")
+  "Imaging"            = c("PVWM", "DWM", "Fazekas.Score", "NIHSS.Score")
 )
 FEAT_ORDER <- unlist(GRP, use.names = FALSE)
 grp_of <- function(v) {
@@ -127,7 +127,7 @@ p1 <- ggplot(g1, aes(Column, Feature)) +
         strip.placement = "outside", strip.text.y.left = element_text(angle = 90),
         panel.spacing = unit(1, "mm"))
 
-save_fig(p1, "Figure1", 150, 125)
+save_fig(p1, "Fig1", 150, 125)
 write.csv(g1[order(g1$Column, g1$Group), c("Column", "Group", "feature", "Ds", "Qs", "status", "class")],
           file.path(DIR_FIG, "Figure1_source_data.csv"), row.names = FALSE)
 
@@ -142,8 +142,8 @@ forest_panel <- function(outcome, title) {
   d$Group   <- factor(vapply(d$Variable, grp_of, ""), levels = names(GRP))
   d$Feature <- factor(unname(LAB[d$Variable]), levels = rev(unname(LAB[FEAT_ORDER])))
   d$Sig     <- factor(ifelse(!is.na(d$P_FDR) & d$P_FDR < FDR_SIG,
-                             "FDR < 0.05", "FDR ≥ 0.05"),
-                      levels = c("FDR < 0.05", "FDR ≥ 0.05"))
+                             "FDR < 0.05", "FDR \u2265 0.05"),
+                      levels = c("FDR < 0.05", "FDR \u2265 0.05"))
   d$lo_c  <- pmax(d$OR_lo, OR_LIM[1]); d$hi_c <- pmin(d$OR_hi, OR_LIM[2])
   d$cc_c  <- pmin(pmax(d$OR_cc, OR_LIM[1]), OR_LIM[2])
   up <- d[d$OR_hi > OR_LIM[2], ]; dn <- d[d$OR_lo < OR_LIM[1], ]
@@ -156,30 +156,37 @@ forest_panel <- function(outcome, title) {
                  arrow = arr, linewidth = 0.4) +
     geom_segment(data = dn, aes(x = lo_c * 1.3, xend = lo_c, yend = Feature, colour = Sig),
                  arrow = arr, linewidth = 0.4) +
-    geom_point(aes(x = OR, colour = Sig), shape = 15, size = 1.6) +
+    # significance is coded by shape (filled vs open square) as well as colour
+    geom_point(aes(x = OR, colour = Sig, shape = Sig), fill = "white", size = 1.8, stroke = 0.6) +
     geom_point(aes(x = cc_c, shape = "Complete-case estimate"), size = 1.5, colour = "grey15") +
-    scale_colour_manual(values = c("FDR < 0.05" = "#D55E00", "FDR ≥ 0.05" = "grey35"),
-                        drop = FALSE, name = "Primary estimate") +
-    scale_shape_manual(values = c("Complete-case estimate" = 5), name = NULL) +
+    scale_colour_manual(values = c("FDR < 0.05" = "#D55E00", "FDR \u2265 0.05" = "grey35"),
+                        drop = FALSE, guide = "none") +
+    scale_shape_manual(values = c("FDR < 0.05" = 15, "FDR \u2265 0.05" = 22, "Complete-case estimate" = 5),
+                       breaks = c("FDR < 0.05", "FDR \u2265 0.05", "Complete-case estimate"),
+                       labels = c("Primary estimate, FDR < 0.05", "Primary estimate, FDR \u2265 0.05",
+                                  "Complete-case estimate"),
+                       drop = FALSE, name = NULL) +
+    guides(shape = guide_legend(override.aes = list(colour = c("#D55E00", "grey35", "grey15")))) +
     scale_x_log10(limits = OR_LIM, breaks = c(0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50),
                   labels = c("0.1", "0.2", "0.5", "1", "2", "5", "10", "20", "50")) +
     facet_grid(Group ~ ., scales = "free_y", space = "free_y", switch = "y") +
     labs(x = "Adjusted OR per 1 SD (log scale)", y = NULL, title = title) +
     theme_pub() +
     theme(strip.placement = "outside", strip.text.y.left = element_text(angle = 90),
-          panel.spacing = unit(1, "mm"), legend.position = "bottom")
+          strip.clip = "off", panel.spacing = unit(1, "mm"), legend.position = "bottom")
 
   # text columns: primary OR (95% CI), FDR, complete-case OR and P
   hdr <- c("OR (95% CI)", "FDR", "CC OR", "CC P")
+  XC <- c(0.95, 2.2, 3.15, 4.05)   # x positions of the four text columns
   tx <- rbind(
-    data.frame(Feature = d$Feature, Group = d$Group, col = 1,
-               lab = sprintf("%.2f (%.2f–%.2f)", d$OR, d$OR_lo, d$OR_hi)),
-    data.frame(Feature = d$Feature, Group = d$Group, col = 2, lab = fmt_p(d$P_FDR)),
-    data.frame(Feature = d$Feature, Group = d$Group, col = 3, lab = sprintf("%.2f", d$OR_cc)),
-    data.frame(Feature = d$Feature, Group = d$Group, col = 4, lab = fmt_p(d$P_cc)))
+    data.frame(Feature = d$Feature, Group = d$Group, col = XC[1],
+               lab = sprintf("%.2f (%.2f\u2013%.2f)", d$OR, d$OR_lo, d$OR_hi)),
+    data.frame(Feature = d$Feature, Group = d$Group, col = XC[2], lab = fmt_p(d$P_FDR)),
+    data.frame(Feature = d$Feature, Group = d$Group, col = XC[3], lab = sprintf("%.2f", d$OR_cc)),
+    data.frame(Feature = d$Feature, Group = d$Group, col = XC[4], lab = fmt_p(d$P_cc)))
   pt <- ggplot(tx, aes(x = col, y = Feature, label = lab)) +
     geom_text(size = BASE_PT / .pt * 0.9) +
-    scale_x_continuous(limits = c(0.4, 4.6), breaks = 1:4, labels = hdr,
+    scale_x_continuous(limits = c(0, 4.6), breaks = XC, labels = hdr,
                        position = "top", expand = c(0, 0)) +
     facet_grid(Group ~ ., scales = "free_y", space = "free_y") +
     labs(x = NULL, y = NULL, title = " ") +
@@ -191,10 +198,10 @@ forest_panel <- function(outcome, title) {
   list(d = d, plot = pf + pt + plot_layout(widths = c(1.15, 1)))
 }
 
-fA <- forest_panel("VaP vs HC: markers",   "A  VaP vs healthy controls")
-fB <- forest_panel("VaP vs CVNP: markers", "B  VaP vs CVNP")
+fA <- forest_panel("VaP vs HC: markers",   "a")
+fB <- forest_panel("VaP vs CVNP: markers", "b")
 p2 <- wrap_elements(full = fA$plot) / wrap_elements(full = fB$plot)
-save_fig(p2, "Figure2", 174, 225)
+save_fig(p2, "Fig2", 174, 225)
 src2 <- rbind(fA$d, fB$d)
 write.csv(src2[, c("Outcome", "Group", "Variable", "OR", "OR_lo", "OR_hi", "P_value", "P_FDR",
                    "OR_cc", "P_cc", "N", "N_cc", "EPV", "Flag")],
@@ -208,11 +215,11 @@ s  <- md[!is.na(md$ACME_FDR) & md$ACME_FDR < FDR_SIG, ]
 if (!nrow(s)) stop("No mediation model with ACME FDR < ", FDR_SIG, call. = FALSE)
 s <- s[order(s$Exposure, -s$PropMed), ]
 
-unit_of <- function(x) ifelse(x == "Age", " years", ifelse(x == "BMI", " kg/m²", ""))
+unit_of <- function(x) ifelse(x == "Age", " years", ifelse(x == "BMI", " kg/m\u00b2", ""))
 med_lab <- ifelse(s$Mediator %in% names(LAB), unname(LAB[s$Mediator]), s$Mediator)
 contr   <- gsub(" -> ", " to ", s$Contrast, fixed = TRUE)
 comp    <- if (length(unique(s$Comparison)) > 1) paste0(s$Comparison, "; ") else ""
-s$Path  <- sprintf("%s (%s%s) → %s\n%s%.0f%% mediated, FDR %s",
+s$Path  <- sprintf("%s (%s%s) \u2192 %s\n%s%.0f%% mediated, FDR %s",
                    s$Exposure, contr, unit_of(s$Exposure), med_lab,
                    comp, 100 * s$PropMed, fmt_p(s$ACME_FDR))
 long <- rbind(
@@ -236,10 +243,10 @@ p3 <- ggplot(long, aes(x = est, y = Path, colour = Effect)) +
   scale_colour_manual(values = c("Indirect effect (ACME)" = "#D55E00",
                                  "Direct effect (ADE)" = "grey30"), guide = "none") +
   labs(x = "Change in the probability of VaP (first to third quartile of the exposure), 95% bootstrap CI",
-       y = NULL, title = ttl) +
+       y = NULL) +
   theme_pub()
 
-save_fig(p3, "Figure3", 174, 30 + 14 * nrow(s))
+save_fig(p3, "Fig3", 174, 30 + 14 * nrow(s))
 write.csv(s[, c("Comparison", "Exposure", "Mediator", "Contrast", "N", "ACME", "ACME_lo",
                 "ACME_hi", "ACME_p", "ACME_FDR", "ADE", "ADE_lo", "ADE_hi", "ADE_p",
                 "Total", "Total_lo", "Total_hi", "Total_p", "PropMed", "PropMed_lo", "PropMed_hi")],
